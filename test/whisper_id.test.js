@@ -544,33 +544,39 @@ test("graph: every method carries its canonical docs URL as .docs (docsBase + do
 // ---------------------------------------------------------------------------
 // The graph size this README states.
 //
-// The opening line is the first claim a reader meets on the package page, and it
-// once carried a figure roughly half the real one. Read the live totals from
-// https://nic.whisper.online/stats/data.json, which is keyless and public.
+// The opening line is the first claim a reader meets on the package page. It has
+// been wrong twice: first with the db.schema() pair, roughly half the real size,
+// then with a rounded live figure that the graph later moved away from in both
+// directions (more edges, fewer nodes). The package page is a publish-time
+// snapshot, so any hard-coded count goes stale between releases.
 //
-// The guard is a FLOOR rather than an exact match, and it is deliberately
-// offline: it cannot fail because a network is down, and it cannot go stale as
-// the graph grows. It fails only if the stated size drops far below what the
-// graph has already reached.
+// So the README states the scale in words that hold for any vintage and points at
+// the live totals (https://nic.whisper.online/stats/data.json). This guard is
+// offline and refuses a hard-coded count in any unit or wording.
 // ---------------------------------------------------------------------------
-test("the README states the graph size the graph actually has", () => {
+const HARD_CODED_COUNT =
+  /\d[\d.,]*\s*(?:[KMBT]|thousand|million|billion|trillion)?\s+(?:nodes|edges|relationships|objects)\b/i;
+
+test("the README states no graph count that can go stale", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const body = readFileSync(join(here, "..", "README.md"), "utf8");
   // The control: the file really was read, so an empty read cannot pass.
   assert.ok(body.includes("Whisper security graph"), "README did not read as expected");
 
-  const nodes = body.match(/([\d.]+)B nodes/);
-  // Liberal in the word: "edges" and "relationships" are the same quantity, and a
-  // guard that only knew one of them would read the other as "no figure at all".
-  const edges = body.match(/([\d.]+)B (?:edges|relationships)/);
-  assert.ok(nodes, "the README no longer states a node count");
-  assert.ok(edges, "the README no longer states an edge count");
-  assert.ok(
-    parseFloat(nodes[1]) >= 7.0,
-    `README states ${nodes[1]}B nodes; the graph passed 7.0B. Read the live figure from https://nic.whisper.online/stats/data.json.`,
+  const stale = body.match(HARD_CODED_COUNT);
+  assert.equal(
+    stale,
+    null,
+    `README hard-codes a graph count (${stale && stale[0]}); the package page freezes it at publish time and the graph moves. State the scale in words and point at https://nic.whisper.online/stats.`,
   );
-  assert.ok(
-    parseFloat(edges[1]) >= 39.0,
-    `README states ${edges[1]}B edges; the graph passed 39.0B. Read the live figure from https://nic.whisper.online/stats/data.json.`,
-  );
+  assert.ok(body.includes("nic.whisper.online/stats"), "README no longer points at the live totals");
+});
+
+test("the stale-count guard catches the figures it exists for", () => {
+  // The guard proves itself against the two figures that actually shipped, and
+  // against the wording that replaced them.
+  for (const shipped of ["3.6B nodes / 30B relationships", "7.48B nodes and 39.5B edges", "6,946,988,194 nodes", "47 billion objects"]) {
+    assert.ok(HARD_CODED_COUNT.test(shipped), shipped);
+  }
+  assert.ok(!HARD_CODED_COUNT.test("billions of nodes and tens of billions of edges"));
 });
