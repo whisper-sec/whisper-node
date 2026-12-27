@@ -115,7 +115,11 @@ function getKey(obj, ...keys) {
 }
 
 /** Create a named agent identity - a routable Whisper IPv6 /128. */
-export async function register(name, { newKey = false, timeout = 120000 } = {}) {
+export async function register(...given) {
+  const [name, opts = {}] = argumentsOf("register", given, 2);
+  onlyKnown("register", opts, ["newKey", "timeout"]);
+  const { newKey = false, timeout = 120000 } = opts;
+  if (newKey != null && typeof newKey !== "boolean") throw new WhisperError('register() takes true or false as "newKey", so nothing was sent.');
   if (!name || !name.trim()) throw new WhisperError("register() needs a non-empty agent name");
   const args = ["create", "--name", name];
   if (newKey) args.push("--register");
@@ -135,7 +139,11 @@ function makeEgress(port, address) {
  * Bring egress up bound to your /128 (idempotent detached proxy). By default sets the standard
  * proxy env vars; call the returned `.close()` to restore them. Prefer `withEgress` for scoping.
  */
-export async function egress({ agent, tier = "socks5", setEnv = true, timeout = 90000 } = {}) {
+export async function egress(...given) {
+  const [opts = {}] = argumentsOf("egress", given, 1);
+  onlyKnown("egress", opts, ["agent", "tier", "setEnv", "timeout"]);
+  const { agent, tier = "socks5", setEnv = true, timeout = 90000 } = opts;
+  if (agent != null && isBlank(agent)) throw new WhisperError('egress() was given an empty "agent", so nothing was started. Name the agent, or leave it out.');
   const args = ["connect", "--ensure", "--tier", tier];
   if (agent) args.push("--agent", agent);
   const { stdout, stderr } = await run(args, { timeout });
@@ -159,7 +167,8 @@ export async function egress({ agent, tier = "socks5", setEnv = true, timeout = 
 }
 
 /** Run `fn(egress)` with egress up, restoring the environment afterwards. */
-export async function withEgress(optsOrFn, maybeFn) {
+export async function withEgress(...given) {
+  const [optsOrFn, maybeFn] = argumentsOf("withEgress", given, typeof given[0] === "function" ? 1 : 2);
   const fn = typeof optsOrFn === "function" ? optsOrFn : maybeFn;
   const opts = typeof optsOrFn === "function" ? {} : optsOrFn || {};
   const e = await egress(opts);
@@ -346,6 +355,65 @@ function resolveKey(opts) {
   return key && String(key).trim();
 }
 
+// The names in what a caller handed over: its own, those it inherits, getters and symbols too.
+function namesIn(o) {
+  const names = new Set(Reflect.ownKeys(o));
+  for (let up = Object.getPrototypeOf(o); up && !Object.hasOwn(up, "hasOwnProperty"); up = Object.getPrototypeOf(up)) {
+    for (const name of Reflect.ownKeys(up)) {
+      const d = Object.getOwnPropertyDescriptor(up, name);
+      if (d.enumerable || d.get) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+// The options of a call that changes something. One it does not know is refused before anything is sent.
+function onlyKnown(call, opts, known) {
+  if (opts === null || (typeof opts !== "object" && typeof opts !== "function")) {
+    throw new WhisperError(`${call}() takes its options as one object, so nothing was sent. It takes: ${known.join(", ")}.`);
+  }
+  for (const name of namesIn(opts)) {
+    if (!known.includes(name)) {
+      throw new WhisperError(`${call}() does not know the option "${String(name)}", so nothing was sent. It takes: ${known.join(", ")}.`);
+    }
+  }
+}
+
+// The arguments of a call that changes something: at most `takes`, and one more is refused. What a mapper
+// adds by itself, as in names.map(revoke), is nobody's option and is left out.
+function argumentsOf(call, given, takes) {
+  const [first, second, all] = given;
+  const mapped = typeof second === "number" ? all === undefined || (Array.isArray(all) && all[second] === first) : all instanceof Set && second === first;
+  if (mapped && given.length <= 3) return [first];
+  if (given.slice(takes).some((v) => v !== undefined)) {
+    throw new WhisperError(`${call}() takes ${takes === 1 ? "one argument" : `${takes} arguments`}, so nothing was sent. The options go into one object.`);
+  }
+  return given;
+}
+
+const isBlank = (v) => v == null || (typeof v === "string" && !v.trim());
+
+// Which policy a call means: one agent's, or the account's when no agent is named. A selector has to
+// hold a name; leave it out to mean the account.
+function policySelector(o) {
+  const named = ["agent", "address"].filter((k) => k in o).map((k) => [k, o[k]]);
+  for (const [k, v] of named) {
+    if (typeof v !== "string" || !v.trim()) {
+      throw new WhisperError(`policy() was given an empty "${k}", so nothing was sent. Name the agent, or leave "${k}" out to mean the whole account.`);
+    }
+  }
+  if (named.length > 1) throw new WhisperError('policy() takes "agent" or "address", not both, so nothing was sent.');
+  return Object.fromEntries(named.map(([k, v]) => [k, v.trim()]));
+}
+
+// A list of names for the policy: an array, or one name. An empty list counts as not given.
+function policyNames(o, field) {
+  const v = o[field];
+  if (v == null) return {};
+  if (!Array.isArray(v) && typeof v !== "string") throw new WhisperError(`policy() takes a list of names as "${field}", so nothing was sent.`);
+  return v.length ? { [field]: v } : {};
+}
+
 // The one place that talks to the control plane. Builds the injection-proof query, POSTs
 // it with the key in X-API-Key, decodes either envelope shape, and throws WhisperError
 // (carrying the server's message, plus .code/.status/.retryable/.retryAfter) on ok:false,
@@ -417,16 +485,22 @@ export async function list(opts = {}) {
 }
 
 /**
- * Read or set your per-tenant DNS resolver policy (op:policy). NO policy fields ⇒ READ.
+ * Read or set a DNS resolver policy (op:policy). NO policy fields ⇒ READ.
  * To set: `policy({ default:"deny", block:["x.com"], allow:["y.com"] })`. → an array of
  * `{ key, value }` rows (the effective policy).
+ *
+ * `agent` (an id or a /128) or `address` reads or sets that one agent's policy; without them the
+ * call is for your whole account. An option it does not know, or a selector without a name in it,
+ * throws a WhisperError and nothing is sent. An agent's own policy takes the place of the account's
+ * for that agent. It starts empty: name in it all that shall hold there.
  */
-export async function policy(opts = {}) {
-  const o = opts || {};
-  const args = {};
-  if (o.default != null && o.default !== "") args.default = o.default;
-  if (Array.isArray(o.allow) && o.allow.length) args.allow = o.allow;
-  if (Array.isArray(o.block) && o.block.length) args.block = o.block;
+export async function policy(...given) {
+  const o = argumentsOf("policy", given, 1)[0] ?? {};
+  onlyKnown("policy", o, ["agent", "address", "default", "allow", "block", "apiKey", "timeout"]);
+  const args = { ...policySelector(o), ...policyNames(o, "allow"), ...policyNames(o, "block") };
+  const action = o.default;
+  if (action != null && typeof action !== "string") throw new WhisperError('policy() takes "allow" or "deny" as "default", so nothing was sent.');
+  if (!isBlank(action)) args.default = action;
   return callControl("policy", args, o);
 }
 
@@ -456,10 +530,12 @@ export async function logs(opts = {}) {
  * Both ways the plane says it throw it: the NOT_FOUND error of current servers, and the
  * `status: not_found` row older ones answered with ok:true.
  */
-export async function revoke(target, maybeOpts) {
+export async function revoke(...given) {
+  const [target, maybeOpts] = argumentsOf("revoke", given, typeof given[0] === "string" ? 2 : 1);
   const o = typeof target === "string" ? maybeOpts || {} : target || {};
   const sel = typeof target === "string" ? target : o.agent;
   if (!sel || !String(sel).trim()) throw new WhisperError("revoke() needs an agent id or /128 address");
+  onlyKnown("revoke", o, typeof target === "string" ? ["apiKey", "timeout"] : ["agent", "apiKey", "timeout"]);
   const selector = String(sel).trim();
   const recs = await callControl("revoke", { agent: selector }, o);
   const rec = recs.length ? recs[0] : {};
@@ -480,8 +556,15 @@ export async function revoke(target, maybeOpts) {
  * Release form: `identity({ release:true, address:"2a04:2a01:..." })`.
  * → `{ agent, address, fqdn, ptr, state }`.
  */
-export async function identity(opts = {}) {
-  const o = opts || {};
+export async function identity(...given) {
+  const o = argumentsOf("identity", given, 1)[0] ?? {};
+  onlyKnown("identity", o, ["label", "contact_email", "release", "address", "apiKey", "timeout"]);
+  if (o.release != null && typeof o.release !== "boolean") throw new WhisperError('identity() takes true or false as "release", so nothing was sent.');
+  for (const field of o.release ? ["label", "contact_email"] : ["address"]) {
+    if (!isBlank(o[field])) {
+      throw new WhisperError(`identity() takes "${field}" only ${o.release ? "without" : "with"} release:true, so nothing was sent.`);
+    }
+  }
   const args = {};
   if (o.release) {
     if (!o.address || !String(o.address).trim()) throw new WhisperError("identity({ release:true }) needs the address to release");

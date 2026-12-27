@@ -119,12 +119,17 @@ carrying the server's message (plus `.code` / `.status` / `.retryable` / `.retry
 `NotFoundError` (`.code` `NOT_FOUND`, `.status` 404, not retryable): nothing was revoked, so
 do not retry it.
 
+The calls that change something (`register`, `identity`, `policy`, `revoke`) and `egress` refuse an option they
+do not know, an argument too many, and an agent without a name, and nothing is sent. In `policy`, an empty list counts as not given: the stored list stays. An empty
+`apiKey` counts as not given too: `WHISPER_API_KEY` is used.
+
 | Call | Does |
 |------|------|
 | `list({ kind })` | List your fleet. `kind`: `"agents"` (default) \| `"identities"` \| `"records"`. → items `{ label, fqdn, address, agent, created, state }` |
 | `identity({ label, contact_email })` | Allocate your own `/128`. Release with `{ release: true, address }`. → `{ agent, address, fqdn, ptr, state }` |
 | `agent(idOrAddress)` | One agent's detail + live counters. → the record, or `null` |
-| `policy({ default, allow, block })` | Read (no fields) or set your per-tenant DNS policy. → `{ key, value }` rows |
+| `policy({ default, allow, block })` | Read (no fields) or set your account's DNS policy. → `{ key, value }` rows |
+| `policy({ agent, ... })` | The same for one agent, named by `agent` (id or `/128`) or `address`. Its own policy starts empty and takes the place of the account's for that agent |
 | `logs({ agent, kind, from, to, limit })` | Recent DNS/conn/alloc activity from warm storage. → event records |
 | `revoke(idOrAddress)` | Fully revoke an agent, **irreversible** (needs `admin:dns`). → `{ status }` |
 
