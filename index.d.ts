@@ -128,12 +128,16 @@ export interface ListOptions extends ControlOptions {
   kind?: "agents" | "identities" | "records" | string;
 }
 export interface PolicyOptions extends ControlOptions {
+  /** One agent, by id or /128. Leave `agent` and `address` out to mean your whole account. */
+  agent?: string;
+  /** The same by /128. Give one of the two, not both. */
+  address?: string;
   /** Default action when nothing matches: "allow" | "deny". Omit all fields to READ. */
   default?: "allow" | "deny" | string;
-  /** Names to allow. */
-  allow?: string[];
-  /** Names to block. */
-  block?: string[];
+  /** Names to allow: a list, or one name. An empty list counts as not given. */
+  allow?: string[] | string;
+  /** Names to block: a list, or one name. An empty list counts as not given. */
+  block?: string[] | string;
 }
 export interface LogsOptions extends ControlOptions {
   agent?: string;
@@ -163,7 +167,11 @@ export interface AgentSelectOptions extends ControlOptions {
 /** List your fleet (keyed). → items (`{label, fqdn, address, agent, created, state}`). */
 export function list(kind: string, opts?: ControlOptions): Promise<AgentItem[]>;
 export function list(opts?: ListOptions): Promise<AgentItem[]>;
-/** Read (no policy fields) or set your per-tenant DNS resolver policy. → `{key,value}` rows. */
+/**
+ * Read (no policy fields) or set a DNS resolver policy: one agent's with `agent` or `address`,
+ * your account's without them. → `{key,value}` rows. An agent's own policy starts empty and takes
+ * the place of the account's for that agent. An option it does not know throws, and nothing is sent.
+ */
 export function policy(opts?: PolicyOptions): Promise<PolicyEntry[]>;
 /** Query recent DNS/conn/alloc activity from warm storage. → event records. */
 export function logs(opts?: LogsOptions): Promise<LogEvent[]>;
